@@ -1,0 +1,53 @@
+name: deploy-glue-job
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Create deploy artifact
+        run: |
+          zip -r job.zip src scripts
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Upload artifact and config to S3
+        env:
+          BUCKET: ${{ secrets.DEPLOY_BUCKET }}
+        run: |
+          SHA=${GITHUB_SHA}
+          aws s3 cp job.zip s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/job.zip
+          aws s3 cp config/pipeline_config_aws.yaml s3://$BUCKET/config/pipeline_config_aws.yaml
+
+      # Optional: update Glue job to point to the new artifact
+      # - name: Update Glue job
+      #   env:
+      #     BUCKET: ${{ secrets.DEPLOY_BUCKET }}
+      #     GLUE_JOB_NAME: ${{ secrets.GLUE_JOB_NAME }}
+      #   run: |
+      #     SHA=${GITHUB_SHA}
+      #     aws glue update-job --job-name "$GLUE_JOB_NAME" --job-update '{
+      #       "Command": {
+      #         "Name": "glueetl",
+      #         "ScriptLocation": "s3://'$BUCKET'/code/jobs/de_pipeline_aws/'$SHA'/job.zip",
+      #         "PythonVersion": "3"
+      #       }
+      #     }'
+
+
