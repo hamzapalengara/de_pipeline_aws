@@ -27,27 +27,62 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ secrets.AWS_REGION }}
 
-      - name: Upload artifact and config to S3
+      - name: Upload Glue job artifacts to S3
         env:
           BUCKET: ${{ secrets.DEPLOY_BUCKET }}
         run: |
           SHA=${GITHUB_SHA}
+          # Upload the original YAML-based script
+          aws s3 cp scripts/products_bronze_job.py s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/products_bronze_job.py
+          # Upload the Glue-compatible script (as backup)
+          aws s3 cp scripts/products_bronze_job_glue.py s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/products_bronze_job_glue.py
+          # Upload the zip with all dependencies
           aws s3 cp job.zip s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/job.zip
+          # Upload config file
           aws s3 cp config/pipeline_config_aws.yaml s3://$BUCKET/config/pipeline_config_aws.yaml
+          # Create 'latest' versions
+          aws s3 cp scripts/products_bronze_job.py s3://$BUCKET/code/jobs/de_pipeline_aws/latest/products_bronze_job.py
+          aws s3 cp config/pipeline_config_aws.yaml s3://$BUCKET/config/latest/pipeline_config_aws.yaml
+          
+          echo "✅ Deployed job artifacts to S3"
+          echo "Script location: s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/products_bronze_job.py"
+          echo "Config location: s3://$BUCKET/config/pipeline_config_aws.yaml"
 
-      # Optional: update Glue job to point to the new artifact
-      # - name: Update Glue job
-      #   env:
-      #     BUCKET: ${{ secrets.DEPLOY_BUCKET }}
-      #     GLUE_JOB_NAME: ${{ secrets.GLUE_JOB_NAME }}
-      #   run: |
-      #     SHA=${GITHUB_SHA}
-      #     aws glue update-job --job-name "$GLUE_JOB_NAME" --job-update '{
-      #       "Command": {
-      #         "Name": "glueetl",
-      #         "ScriptLocation": "s3://'$BUCKET'/code/jobs/de_pipeline_aws/'$SHA'/job.zip",
-      #         "PythonVersion": "3"
-      #       }
-      #     }'
+      - name: Update Glue job (if exists)
+        env:
+          BUCKET: ${{ secrets.DEPLOY_BUCKET }}
+          GLUE_JOB_NAME: ${{ secrets.GLUE_JOB_NAME }}
+        if: env.GLUE_JOB_NAME != ''
+        run: |
+          SHA=${GITHUB_SHA}
+          
+          # Check if job exists
+          if aws glue get-job --job-name "$GLUE_JOB_NAME" 2>/dev/null; then
+            echo "Updating existing Glue job: $GLUE_JOB_NAME"
+            
+            aws glue update-job --job-name "$GLUE_JOB_NAME" --job-update '{
+              "Command": {
+                "Name": "glueetl",
+                "ScriptLocation": "s3://'$BUCKET'/code/jobs/de_pipeline_aws/'$SHA'/products_bronze_job.py",
+                "PythonVersion": "3"
+              },
+              "DefaultArguments": {
+                "--CONFIG_S3_URI": "s3://'$BUCKET'/config/pipeline_config_aws.yaml",
+                "--additional-python-modules": "pyyaml==6.0.1",
+                "--enable-metrics": "true",
+                "--enable-spark-ui": "true",
+                "--spark-event-logs-path": "s3://'$BUCKET'/spark-logs/",
+                "--enable-continuous-cloudwatch-log": "true",
+                "--job-bookmark-option": "job-bookmark-enable",
+                "--TempDir": "s3://'$BUCKET'/temp/"
+              }
+            }'
+            
+            echo "✅ Glue job updated successfully"
+          else
+            echo "⚠️ Glue job $GLUE_JOB_NAME does not exist. Skipping update."
+            echo "To create the job, use AWS Console or CLI with:"
+            echo "Script Location: s3://$BUCKET/code/jobs/de_pipeline_aws/$SHA/products_bronze_job_glue.py"
+          fi
 
 
